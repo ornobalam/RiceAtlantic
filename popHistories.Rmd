@@ -1,0 +1,465 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+
+
+```{r}
+library(tidyverse)
+library(admixtools)
+```
+
+
+## F-statistics and related
+
+### For TreeMix
+
+Create metadata files
+
+```{r}
+westernMetaBomba = readRDS("../DISCRETIZATION/westernMetaRawK.rds")
+
+westernMetaBomba[westernMetaBomba$ID == "013",paste0("K",2:16)] = apply(westernMetaBomba[westernMetaBomba$ID == "013",paste0("K",2:16)],2,function(x){replace_na(x,"Bomba")})
+
+barthii = read.table("../DISCRETIZATION/barthii_individuals.txt")
+
+for (i in 2:16){
+   extract = westernMetaBomba %>% dplyr::select(!!sym(paste0("K",i)),ID)
+   colnames(extract) = c("V1","V2")
+   
+   extract_barthii = rbind(extract,barthii)
+   write.table(extract_barthii,paste0("../DISCRETIZATION/ANNO_RENAMED/anno_K",i,"_outgroup.txt"),
+            quote=FALSE,row.names=FALSE,col.names=FALSE)
+}
+ 
+
+
+
+```
+
+
+```{r}
+anno_list = list()
+inds_list = list()
+pops_list = list()
+
+for (i in c(7,14,16)){
+  anno_list[[paste0('K',i)]] = read.table(paste0("../DISCRETIZATION/ANNO_RENAMED/anno_K",i,"_outgroup.txt"),col.names = c("POP","ID")) %>% dplyr::filter(!is.na(POP))
+  anno_list[[paste0('K',i)]] = anno_list[[paste0('K',i)]] 
+  
+  inds_list[[paste0('K',i)]] = anno_list[[paste0('K',i)]]$ID
+  pops_list[[paste0('K',i)]] = anno_list[[paste0('K',i)]]$POP
+}
+```
+
+### Create f2 list
+
+```{r}
+# first creating a list of f2 objects
+
+f2_list = list()
+for (i in c(7,14,16)){
+  f2_list[[paste0('K',i)]] = f2_from_geno("Shuhui_JAP_BARTHII_LDpruned_filtered",outpop_scale = TRUE,outpop = "Barthii", inds = inds_list[[paste0('K',i)]], 
+                    pops = pops_list[[paste0('K',i)]],auto_only = FALSE)
+  
+}
+f2_list
+
+
+
+```
+
+
+### f2 statistics for kd = 16
+
+
+
+```{r}
+
+samplesWesternMetaSplitBarthii = readRDS("../DISCRETIZATION/samplesWesternMetaSplitBarthii.rds")
+
+
+f2_list_K16 = f2_from_geno("Shuhui_JAP_BARTHII_LDpruned_filtered",outpop_scale = TRUE,outpop = "Barthii", inds = samplesWesternMetaSplitBarthii$ID, 
+                    pops = samplesWesternMetaSplitBarthii$K16,auto_only = FALSE)
+
+
+fstatsPops = readRDS("../DISCRETIZATION/fstatsPops.rds")
+
+fstatsPops = fstatsPops %>% dplyr::mutate(K16_f1 = case_when(K16_f2 == "Eur3 X" ~  K16_f2, TRUE ~ K16_f1 ))
+
+saveRDS(fstatsPops,"../DISCRETIZATION/fstatsPops.rds")
+
+f2_list_K16splitA = f2_from_geno("Shuhui_JAP_BARTHII_LDpruned_filtered",outpop_scale = TRUE,outpop = "Barthii", inds = fstatsPops$ID, 
+                    pops = fstatsPops$K16_f1,auto_only = FALSE)
+
+f2_list_K16splitB = f2_from_geno("Shuhui_JAP_BARTHII_LDpruned_filtered",outpop_scale = TRUE,outpop = "Barthii", inds = fstatsPops$ID, 
+                    pops = fstatsPops$K16_f2,auto_only = FALSE)
+
+
+
+
+```
+
+
+### F4-statistics
+
+
+```{r}
+
+k16_pops = unique(fstatsPops$K16) %>% na.exclude()
+
+k16_pops_f1 = unique(fstatsPops$K16_f1) %>% na.exclude()
+
+trop_test = k16_pops[!k16_pops %in% c("Barthii","IDN_S")]
+
+trop_test_f1 = c("NEAsia1*","NEAsia2*",
+                 "Eur2*","Eur3*","Eur3 X","PHL_S","E_EAsia","Bomba","IDN_S2*","WAfr1*")
+
+trop_test_f2 = c("NEAsia1*","NEAsia2*","Eur3* A","Eur3* B","Eur2* X","Eur2**")
+
+trop_f4 = admixtools::f4(f2_list_K16,pop1 =c("E_EAsia") ,pop2 = trop_test ,pop3 = "Barthii" ,pop4 = "IDN_S" ) %>% 
+  dplyr::group_by(pop2) %>%
+  dplyr::arrange(est) %>%
+  dplyr::mutate("|z| > 3"= abs(z) > 3, populations = "kd = 16")
+
+trop_f4_f1 = admixtools::f4(f2_list_K16splitA,pop1 =c("E_EAsia") ,pop2 = trop_test_f1 ,pop3 = "Barthii" ,pop4 = "IDN_S" ) %>% 
+  dplyr::group_by(pop2) %>%
+  dplyr::arrange(est) %>%
+  dplyr::mutate("|z| > 3"= abs(z) > 3, populations = "kd = 16, clades with comparisons")
+
+
+trop_f4_f2 = admixtools::f4(f2_list_K16splitB,pop1 = "E_EAsia" ,pop2 = trop_test_f2 ,pop3 = "Barthii" ,pop4 = "IDN_S" ) %>% 
+  dplyr::group_by(pop2) %>%
+  dplyr::arrange(est) %>%
+  dplyr::mutate("|z| > 3"= abs(z) > 3, populations = "kd = 16, subclades with comparisons")
+
+trop_f4_all = rbind(trop_f4,trop_f4_f1,trop_f4_f2)
+
+
+f4_plot = ggplot(trop_f4_all, aes(x = est, y = factor(pop2,levels= unique(trop_f4_all$pop2)),color = !!sym("|z| > 3"))) +
+  geom_point() +
+  geom_errorbarh(aes(xmax = est+se,xmin = est-se)) +
+  facet_grid(vars(populations),scales = "free_y") +
+  ylab("Pop") +
+  xlab("f4(Barthii,IDN S; E EAsia,Pop)") + 
+  theme_minimal()
+
+ggsave("f4_plot.svg",
+       f4_plot,width = 6,height = 8)
+
+
+
+```
+
+### f4-ratio admixture proportions
+
+(pop1): Sister / Reference clade to Source 1 (shares an internal drift branch with 5, and has no gene flow with 3 or 4)
+(pop2): Outgroup (Barthii)
+(pop3): Admixed Target (Eur1, UPL, Bomba, or SAm/WAfr2)
+(pop4): Source 2 (ancestry proportion = 1 - alpha)
+(pop5): Source 1 (ancestry proportion = alpha)
+
+```{r}
+f4_models <- list(
+  Eur1      = c("PHL_N",   "Barthii", "Eur1",      "NEAsia1/Eur2", "SAm/WAfr2"),
+  UPL       = c("PHL_N",   "Barthii", "UPL",       "NEAsia1/Eur2", "IDN_S"),
+  Bomba     = c("E_EAsia", "Barthii", "Bomba",     "IDN_S2/WAfr1", "NEAsia2/Eur3"),
+  SAm_WAfr2 = c("IDN_S",   "Barthii", "SAm/WAfr2", "IDN_S2/WAfr1", "PHL_S")
+)
+
+# Run qpf4ratio on your precomputed f2 blocks
+f4ratio_res <- bind_rows(
+  lapply(names(f4_models), function(name) {
+    qpf4ratio(f2_list_K16, pop = f4_models[[name]]) %>%
+      mutate(
+        Target = name,
+        Source1_alpha = alpha,
+        Source2_1_minus_alpha = 1 - alpha
+      )
+  })
+  ) %>%
+    select(Target, pop1, pop2, pop3, pop4, pop5, Source1_alpha, Source2_1_minus_alpha, se, z)
+
+library(writexl)
+write_xlsx(f4ratio_res, "SupplementaryTable4.xlsx")
+print(f4ratio_res)
+```
+
+
+### Outgroup f3 targeted
+
+
+```{r}
+f3_A = admixtools::f3(f2_list_K16,"Barthii",c("SAm/WAfr2","Eur1"),k16_pops) %>%
+  dplyr::group_by(pop2) %>% dplyr::slice_max(est,n = 10) %>% 
+  dplyr::filter(pop2 != pop3)
+
+split_pops = c("NEAsia1*","NEAsia2*",
+                 "Eur2*","Eur3*","PHL_S","E_EAsia","WAfr1*","IDN_S2*",
+                 "WAfr2*","CG-clade","MAD")
+
+f3_B = admixtools::f3(f2_list_K16splitA,"Barthii",c("SAm/WAfr2","Eur1"),split_pops) %>%
+  dplyr::filter(pop2 != pop3)
+
+library(tidytext)
+f3_A_plot = ggplot(f3_A, aes(x = est, y = reorder_within(pop3,est,pop2))) +
+  geom_point() +
+  geom_errorbarh(aes(xmax = est+se,xmin = est-se)) +
+  facet_grid(vars(pop2),scales = "free_y") +
+  ylab("Pop") +
+  xlab("f3(Barthii;Pop,Admixed)") + 
+  scale_y_reordered() +
+  theme_minimal()
+
+
+f3_B_plot = ggplot(f3_B, aes(x = est, y = reorder_within(pop3,est,pop2))) +
+  geom_point() +
+  geom_errorbarh(aes(xmax = est+se,xmin = est-se)) +
+  facet_grid(vars(pop2),scales = "free_y") +
+  ylab("Pop") +
+  xlab("f3(Barthii;Pop,Admixed)") +
+  scale_y_reordered() +
+  theme_minimal()
+
+
+ggsave("f3_A_plot.svg",
+       f3_A_plot,width = 6,height = 4)
+ggsave("f3_B_plot.svg",
+       f3_B_plot,width = 6,height = 4)
+
+
+f3_B_plot
+```
+
+
+
+## TreeMix
+
+
+
+```{r}
+K16_meta_admix = readRDS("./../DISCRETIZATION/K16_meta_admix_full.rds")
+
+K16_meta_admix_2col = K16_meta_admix %>% dplyr::select(ID,K16) %>%
+   dplyr::filter(!K16 %in% c("W_EAsia","IDN_N","TWN_A","TWN_B","MSEAsia"))  %>%
+   dplyr::filter(!is.na(K16)) %>%
+  dplyr::select(K16,ID)
+
+barthii = read.table("../DISCRETIZATION/barthii_individuals.txt")
+colnames(barthii) = c("K16","ID")
+
+
+K16_subset_split_5_Bomba = dplyr::bind_rows(barthii,K16_meta_admix_2col) 
+
+
+
+K16_all = anno_list$K16 %>% dplyr::filter(POP != "Bomba") %>%
+  dplyr::select(K16,ID)
+```
+
+
+```{r}
+
+write.table(K16_all,"anno_K16_outgroup_subset_s0.txt",
+            col.names = FALSE, row.names = FALSE,
+            quote = FALSE, sep = '\t')
+
+
+write.table(K16_subset_split_5_Bomba,"anno_K16_outgroup_subset_s9.txt",
+            col.names = FALSE, row.names = FALSE,
+            quote = FALSE, sep = '\t')
+
+
+```
+
+
+TreeMix analyses
+
+```{r}
+library(dplyr)
+library(data.table)
+library(BITEV2)
+library(OptM)
+library(plyr)
+source("../TREEMIX/TreeMix_functions.R") 
+```
+
+
+
+Find plateaus in likelihood
+
+```{r}
+read_llik_folder <- function(i_val) {
+  folder <- file.path(paste0("../TREEMIX/test_migrations/s", i_val, "_test_migrations"))
+  files <- list.files(folder, pattern = "\\.llik$", full.names = TRUE)
+  bind_rows(lapply(files, function(f) {
+    lines <- readLines(f, warn = FALSE)
+    lines <- lines[nzchar(trimws(lines))]
+    m_val <- as.numeric(sub("^treemix\\.([0-9]+)\\..*\\.llik$", "\\1", basename(f)))
+    lnl_val <- as.numeric(sub(".*:\\s*", "", tail(lines, 1)))
+    out <- tibble(Dataset = paste0("s", i_val), m = m_val, LnL = lnl_val)
+    if (m_val == 1) {
+      lnl0 <- as.numeric(sub(".*:\\s*", "", lines[1]))
+      out <- bind_rows(tibble(Dataset = paste0("s", i_val), m = 0, LnL = lnl0), out)
+    }
+    out
+  }))
+}
+read_llik_folder(0)
+
+```
+
+```{r}
+
+lik_df <- bind_rows(
+  read_llik_folder(0),
+  read_llik_folder(9)
+) %>%
+  dplyr::group_by(Dataset, m) %>%
+  dplyr::summarise(Mean_Lm = mean(LnL), SD_Lm = sd(LnL), .groups = "drop") %>%
+  dplyr::arrange(Dataset, m) %>%
+  dplyr::group_by(Dataset) %>%
+  dplyr::mutate(
+    delta_Lm = Mean_Lm - dplyr::lag(Mean_Lm, order_by = m),
+    pct_gain = (Mean_Lm - dplyr::first(Mean_Lm)) / (dplyr::last(Mean_Lm) - dplyr::first(Mean_Lm)) * 100
+  ) %>%
+  dplyr::ungroup()
+lik_df = lik_df %>% dplyr::mutate(Dataset = ifelse(Dataset == "s0","Full","Subset"))
+```
+
+
+Plot likelihoods
+```{r}
+
+library(patchwork)
+# Panel A: Mean Log-Likelihood curve with plateau markers (m = 6 for s0, m = 4 for s9)
+p1 <- ggplot(lik_df, aes(x = m, y = Mean_Lm, color = Dataset, group = Dataset)) +
+  geom_vline(xintercept = 6, linetype = "dashed", color = "#2b5c8f", alpha = 0.75) +
+  geom_vline(xintercept = 4, linetype = "dashed", color = "#d95f02", alpha = 0.75) +
+  geom_line(linewidth = 0.9) +
+  geom_errorbar(aes(ymin = Mean_Lm - SD_Lm, ymax = Mean_Lm + SD_Lm), width = 0.2) +
+  geom_point(size = 2.8) +
+  scale_x_continuous(breaks = sort(unique(lik_df$m))) +
+  scale_color_manual(values = c("Full" = "#2b5c8f", "Subset" = "#d95f02")) +
+  labs(
+    x = "Migration Edges (m)",
+    y = "Log-Likelihood"
+  ) +
+  theme_bw(base_size = 11) +
+  theme(panel.grid.minor = element_blank(), legend.position = "top")
+
+# Panel B: Marginal Log-Likelihood Gain per added edge (ΔLnL)
+p2 <- ggplot(lik_df %>% dplyr::filter(!is.na(delta_Lm)),
+             aes(x = factor(m), y = delta_Lm, fill = Dataset)) +
+  geom_col(position = position_dodge(width = 0.75), width = 0.65, color = "black", linewidth = 0.3) +
+  scale_fill_manual(values = c("Full" = "#2b5c8f", "Subset" = "#d95f02")) +
+  labs(
+    x = "Added Migration Edge (m)",
+    y = expression(Delta * "LnL (" * L[m] - L[m - 1] * ")")
+  ) +
+  theme_bw(base_size = 11) +
+  theme(panel.grid.minor = element_blank(), legend.position = "none")
+
+p_final <- p1 + p2
+
+print(p_final)
+
+ggsave("TreeMix_likelihood_plateau.svg", p_final, 
+       width = 9.5, 
+       height = 4.2, dpi = 300)
+
+
+
+```
+
+
+### Best trees?
+
+```{r}
+maxLL(paste0("../TREEMIX/final_runs/s",0,"_final_runs/s",0,"_m",5,"_",5,"m_finalrun_"), nt=30)
+```
+```{r}
+maxLL(paste0("../TREEMIX/final_runs/s",9,"_final_runs/s",9,"_m",3,"_",3,"m_finalrun_"), nt=30)
+```
+
+
+### s0 plotting
+
+
+
+
+```{r}
+svg("s0_m6.svg")
+treemix.bootstrap(paste0("../TREEMIX/final_runs/s",0,"_final_runs/s",0,"_m",6,"_",6,"m_finalrun_1"), out.file = "tmp",                 #stem of TreeMix files (as above) + number of run with highest likelihood and unique topology
+                  phylip.file = paste0("../TREEMIX/final_runs/s",0,"_m",6,"_finalconstree.newick"),  
+                  nboot = 100, fill = TRUE,
+                  boot.legend.location = "topleft")
+dev.off()
+```
+
+```{r}
+svg("s0_m5.svg")
+treemix.bootstrap(paste0("../TREEMIX/final_runs/backup/s",0,"_m",5,"_",5,"m_finalrun_1"), out.file = "tmp",                 #stem of TreeMix files (as above) + number of run with highest likelihood and unique topology
+                  phylip.file = paste0("../TREEMIX/final_runs/s",0,"_m",5,"_finalconstree.newick"),  
+                  nboot = 100, fill = TRUE,
+                  boot.legend.location = "topleft")
+dev.off()
+
+getwd()
+```
+
+
+### s9 plotting
+
+```{r}
+
+# candidate for paper
+
+svg("s9_m3.svg")
+treemix.bootstrap(paste0("../TREEMIX/final_runs/s",9,"_final_runs/s",9,"_m",3,"_",3,"m_finalrun_1"), out.file = "tmp",                 #stem of TreeMix files (as above) + number of run with highest likelihood and unique topology
+                  phylip.file = paste0("../TREEMIX/final_runs/s",9,"_m",3,"_finalconstree.newick"),  
+                  nboot = 100, fill = TRUE,
+                  boot.legend.location = "topleft")
+dev.off()
+```
+
+```{r}
+svg("s9_m4.svg",)
+treemix.bootstrap(paste0("../TREEMIX/final_runs/s",9,"_final_runs/s",9,"_m",4,"_",4,"m_finalrun_1"), out.file = "tmp",                 #stem of TreeMix files (as above) + number of run with highest likelihood and unique topology
+                  phylip.file = paste0("../TREEMIX/final_runs/s",9,"_m",4,"_finalconstree.newick"),  
+                  nboot = 100, fill = TRUE,
+                  boot.legend.location = "topleft")
+dev.off()
+```
+
+
+```{r}
+svg("s9_m5.svg",)
+treemix.bootstrap(paste0("../TREEMIX/final_runs/s",9,"_final_runs/s",9,"_m",5,"_",5,"m_finalrun_1"), out.file = "tmp",                 #stem of TreeMix files (as above) + number of run with highest likelihood and unique topology
+                  phylip.file = paste0("../TREEMIX/final_runs/s",9,"_m",5,"_finalconstree.newick"),  
+                  nboot = 100, fill = TRUE,
+                  boot.legend.location = "topleft")
+dev.off()
+```
+
+### Plot residuals
+
+```{r}
+
+pops = unique(fstatsPops$K16)
+
+pops = pops[(pops != "Bomba") & !is.na(pops)]
+
+write.table(pops,"s0_poporder.txt",col.names=FALSE,row.names=FALSE,
+            quote = FALSE)
+
+
+
+plot_resid("../TREEMIX/final_runs/s0_final_runs/s0_m6_6m_finalrun_1",pop_order = "s0_poporder.txt") 
+
+
+
+
+
+```

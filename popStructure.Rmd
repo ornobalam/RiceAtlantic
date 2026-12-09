@@ -1,0 +1,1605 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+
+
+## Discretization
+
+### Regions
+
+Some regional groups for exploring geographical subdivision within inferred genetic clusters
+
+```{r}
+
+SAm = c("Brazil","Colombia","Peru","Suriname","Venezuela","Argentina","Uruguay")
+WAf = c("Ghana","Guinea-Bissau","Cote d'Ivoire","Senegal","Nigeria","Liberia",
+        "Burkina Faso","Guinea","Sierra Leone")
+Eu = c("Italy","Hungary","France","Spain","Albania","Austria","Belgium",
+         "Greece","Georgia","Portugal","Romania","Russia","Turkey",
+         "Bulgaria","Norway")
+MSEA = c("Vietnam","Laos","Cambodia","Thailand","Myanmar")
+ISEA = c("Indonesia","Malaysia","Philippines")
+EA = c("China","Japan","South Korea","Taiwan","North Korea")
+SA = c("Pakistan","Nepal","Sri Lanka","India","Bangladesh","Bhutan")
+
+```
+
+### Metadata prep
+
+Preparing ordered metadata file for running Discretize
+
+```{r}
+ordered = read.table("Asian_Western_SNP_biallel_HT_VQSR90_het_mac_geno_maf_10kb_50.mdist.id",header=FALSE)
+
+westernMetaRaw = read.delim("../western_expansion_meta.csv",
+                         header=FALSE)
+
+colnames(ordered) = c("ID","ID2")
+
+
+colnames(westernMetaRaw)[1] = "ID"
+
+orderedMeta = dplyr::left_join(ordered,westernMetaRaw)
+
+orderedMeta$ID2 = NULL 
+
+write.table(orderedMeta,"../western_expansion_ordered_meta.txt",
+            sep="\t",quote = FALSE,row.names = FALSE,col.names = FALSE)
+```
+
+
+### Quick assessment
+
+Looking at genetic distinctness, geographical compactness, and sample retention at different values of kd
+
+```{r}
+library(cluster)
+library(geosphere)
+
+gen_dist = read.table("Asian_Western_SNP_biallel_HT_VQSR90_het_mac_geno_maf_10kb_50.mdist")
+
+gen_dist_id = read.table("Asian_Western_SNP_biallel_HT_VQSR90_het_mac_geno_maf_10kb_50.mdist.id")
+
+coords = read.delim("../western_expansion_ordered_meta.txt",header=FALSE) %>%
+  dplyr::select(1,2,3)
+
+colnames(coords) = c("ID","Lat","Lon")
+
+sum(coords$ID == gen_dist_id$V1)
+```
+
+```{r}
+geo_dist_mat <- distm(coords[, c("Lon", "Lat")], fun = distHaversine) / 1000
+rownames(geo_dist_mat) <- colnames(geo_dist_mat) <- coords$ID
+
+anno_files = list()
+for (i in 2:18){
+  anno_files[[i]] = paste0("anno/",dir("anno",pattern = paste0("K",i,".txt")))
+}
+
+```
+
+
+```{r}
+results = data.frame()
+
+for (k_val in 2:18){
+  anno <- read.table(anno_files[[k_val]], header = FALSE, stringsAsFactors = FALSE)
+  anno <- anno[match(coords$ID, anno[, 2]), ]
+  clusters <- anno[, 1]
+
+
+  kept_idx <- which(!is.na(clusters) & clusters > 0)
+  
+  n_total <- length(clusters)
+  n_kept <- length(kept_idx)
+  
+  retention <- n_kept / n_total
+  
+  # Require at least 2 clusters with >1 individual to compute silhouette
+  valid_clusters <- clusters[kept_idx]
+  
+  
+  d_gen_sub <- as.dist(gen_dist[kept_idx, kept_idx])
+  d_geo_sub <- as.dist(geo_dist_mat[kept_idx, kept_idx])
+      
+  # 1. Genetic Silhouette (tightness & separation in genetic space)
+  sil_gen <- mean(silhouette(as.integer(as.factor(valid_clusters)), d_gen_sub)[, "sil_width"])
+      
+
+  
+  g_mat <- geo_dist_mat[kept_idx, kept_idx]
+  
+  same_clust <- outer(valid_clusters, valid_clusters, "==")
+  diag(same_clust) <- NA
+  
+  geo_compactness <- 1 - (mean(g_mat[same_clust], na.rm = TRUE) / mean(g_mat[!same_clust], na.rm = TRUE))
+  
+  
+  s_gen_norm <- (sil_gen + 1) / 2
+  s_geo_norm <- (geo_compactness + 1) / 2
+  w = 0.5
+  alpha = 0.5
+  composite <- (w * s_gen_norm + (1 - w) * s_geo_norm) * (retention ^ alpha)
+  
+  
+  df = data.frame(
+          K = k_val, sample_retention = retention,
+          mean_silhouette = s_gen_norm, geo_compactness = s_geo_norm, composite = composite
+        )
+  
+  results = rbind(results,df)
+  
+}
+
+
+```
+
+
+
+```{r}
+
+results_long = results %>% tidyr::pivot_longer(cols = 2:5)
+
+kd_metrics = ggplot(results_long,aes(x = K, y = value, color =name )) + 
+  geom_line() +
+  theme_bw() + 
+  xlab(expression(italic("k")["d"])) + 
+  ylab("metric") + 
+  theme(legend.title = element_blank()) + 
+  scale_x_continuous(breaks = scales::breaks_width(1))
+
+kd_metrics
+```
+
+```{r}
+
+
+ggsave(
+  plot = kd_metrics,
+  filename = "discretization_metrics.svg",
+  height = 4,
+  width = 6
+)
+```
+
+
+### Import results
+
+Cleaning up discretization results and looking where varieties of interest fall
+
+```{r}
+westernMeta = read.delim("../western_expansion_ordered_meta.txt",
+                         header=FALSE)
+
+colnames(westernMeta) = c("ID","LAT","LON","COUNTRY","CENTROID")
+
+westernMeta = westernMeta %>% 
+  dplyr::mutate(REGION = case_when(COUNTRY %in% SAm ~ "SouthAmerica", COUNTRY %in% WAf ~ "WestAfrica" ,
+    COUNTRY %in% Eu ~ "Europe",
+    COUNTRY %in% MSEA ~ "MSEAsia",
+    COUNTRY %in% ISEA ~ "ISEAsia",
+    COUNTRY %in% EA ~ "EastAsia",
+    COUNTRY %in% SA ~ "SAsia",
+                                   TRUE ~ COUNTRY)
+                )
+
+anno_list = list()
+
+for (i in 2:16){
+  anno_df = read.delim(paste0("DISC/list2annoK",i,".txt"),
+                       header=FALSE)
+  colnames(anno_df) = c(paste0("K",i),'ID')
+  
+  
+  westernMeta = westernMeta %>% 
+    dplyr::left_join(anno_df)
+  colnames(anno_df)[1] = 'POP'
+  anno_list[[i-1]] = anno_df %>% dplyr::filter(!is.na(POP))
+}
+
+
+
+
+westernMetaRes = westernMeta
+
+saveRDS(westernMetaRes,"westernMetaRawK.rds")
+
+westernMeta = readRDS("westernMetaRawK.rds")
+
+
+```
+
+### Rename clusters
+
+```{r}
+
+
+
+westernMeta$K2 = gsub("China","Temperate",westernMeta$K2)
+westernMeta$K2 = gsub("Indonesia","Tropical",westernMeta$K2)
+
+##
+westernMeta$K3 = gsub("China","Temperate",westernMeta$K3)
+westernMeta$K3 = gsub("Indonesia","Island",westernMeta$K3)
+westernMeta$K3 = gsub("Laos","Mainland",westernMeta$K3)
+
+##
+westernMeta$K4 = gsub("China","Temperate",westernMeta$K4)
+westernMeta$K4 = gsub("Indonesia","IDN",westernMeta$K4)
+westernMeta$K4 = gsub("Laos","MSEAsia",westernMeta$K4)
+westernMeta$K4 = gsub("Philippines","PHL",westernMeta$K4)
+
+##
+westernMeta$K5 = gsub("China","Temperate",westernMeta$K5)
+westernMeta$K5 = gsub("Indonesia","IDN",westernMeta$K5)
+westernMeta$K5 = gsub("Laos","MSEAsia",westernMeta$K5)
+westernMeta$K5 = gsub("Philippines","PHL",westernMeta$K5)
+westernMeta$K5 = gsub("Japan","UPL/WAfr",westernMeta$K5)
+
+##
+westernMeta$K6 = gsub("China","Temperate",westernMeta$K6)
+westernMeta$K6 = gsub("Indonesia","IDN",westernMeta$K6)
+westernMeta$K6 = gsub("Laos","MSEAsia",westernMeta$K6)
+westernMeta$K6 = gsub("Philippines","PHL",westernMeta$K6)
+westernMeta$K6 = gsub("Japan","UPL",westernMeta$K6)
+westernMeta$K6 = gsub("Liberia","WAfr",westernMeta$K6)
+
+##
+westernMeta$K7 = gsub("China","Temperate",westernMeta$K7)
+westernMeta$K7 = gsub("Indonesia","IDN",westernMeta$K7)
+westernMeta$K7 = gsub("Laos","MSEAsia",westernMeta$K7)
+westernMeta$K7 = gsub("Philippines","PHL",westernMeta$K7)
+westernMeta$K7 = gsub("Japan","UPL",westernMeta$K7)
+westernMeta$K7 = gsub("Liberia","WAfr",westernMeta$K7)
+westernMeta$K7 = gsub("Italy","Eur1",westernMeta$K7)
+
+
+##
+westernMeta$K8 = gsub("China","Temperate",westernMeta$K8)
+westernMeta$K8 = gsub("Indonesia","IDN",westernMeta$K8)
+westernMeta$K8 = gsub("Laos","MSEAsia",westernMeta$K8)
+westernMeta$K8 = gsub("Japan","UPL",westernMeta$K8)
+westernMeta$K8 = gsub("Liberia","IDN2/WAfr1",westernMeta$K8)
+westernMeta$K8 = gsub("Italy","Eur1",westernMeta$K8)
+westernMeta$K8 = gsub("Brazil","SAm/WAfr2",westernMeta$K8)
+
+## 
+westernMeta$K9 = gsub("China","Temperate",westernMeta$K9)
+westernMeta$K9 = gsub("Indonesia","IDN",westernMeta$K9)
+westernMeta$K9 = gsub("Laos","MSEAsia",westernMeta$K9)
+westernMeta$K9 = gsub("Japan","UPL",westernMeta$K9)
+westernMeta$K9 = gsub("Liberia","IDN2/WAfr1",westernMeta$K9)
+westernMeta$K9 = gsub("Italy","Eur1",westernMeta$K9)
+westernMeta$K9 = gsub("Brazil","SAm/WAfr2",westernMeta$K9)
+westernMeta$K9 = gsub("Philippines","PHL",westernMeta$K9)
+
+
+##
+westernMeta$K10 = gsub("China","EAsia",westernMeta$K10)
+westernMeta$K10 = gsub("Indonesia","IDN",westernMeta$K10)
+westernMeta$K10 = gsub("Laos","MSEAsia",westernMeta$K10)
+westernMeta$K10 = gsub("JapanA5","UPL",westernMeta$K10)
+westernMeta$K10 = gsub("Liberia","IDN/WAfr1",westernMeta$K10)
+westernMeta$K10 = gsub("Italy","Eur1",westernMeta$K10)
+westernMeta$K10 = gsub("Brazil","SAm/WAfr2",westernMeta$K10)
+westernMeta$K10 = gsub("Philippines","PHL",westernMeta$K10)
+westernMeta$K10 = gsub("Japan","NEAsia1/Eur2",westernMeta$K10)
+
+##
+westernMeta$K11 = gsub("China","EAsia",westernMeta$K11)
+westernMeta$K11 = gsub("Laos","MSEAsia",westernMeta$K11)
+westernMeta$K11 = gsub("JapanA5","UPL",westernMeta$K11)
+westernMeta$K11 = gsub("Liberia","IDN2/WAfr1",westernMeta$K11)
+westernMeta$K11 = gsub("Italy","ITA",westernMeta$K11)
+westernMeta$K11 = gsub("Brazil","SAm/WAfr2",westernMeta$K11)
+westernMeta$K11 = gsub("PhilippinesA11","PHL_S",westernMeta$K11)
+westernMeta$K11 = gsub("Philippines","PHL_N",westernMeta$K11)
+westernMeta$K11 = gsub("Japan","NEAsia1/Eur2",westernMeta$K11)
+westernMeta$K11 = gsub("Taiwan","TWN_A",westernMeta$K11)
+
+##
+westernMeta$K12 = gsub("China","EAsia",westernMeta$K12)
+westernMeta$K12 = gsub("Laos","MSEAsia",westernMeta$K12)
+westernMeta$K12 = gsub("JapanA5","UPL",westernMeta$K12)
+westernMeta$K12 = gsub("Japan","NEAsia1/Eur2",westernMeta$K12)
+westernMeta$K12 = gsub("Liberia","IDN2/WAfr1",westernMeta$K12)
+westernMeta$K12 = gsub("Italy","ITA",westernMeta$K12)
+westernMeta$K12 = gsub("Brazil","SAm/WAfr2",westernMeta$K12)
+westernMeta$K12 = gsub("PhilippinesA12","PHL_S",westernMeta$K12)
+westernMeta$K12 = gsub("Philippines","PHL_N",westernMeta$K12)
+westernMeta$K12 = gsub("Taiwan","TWN_A",westernMeta$K12)
+westernMeta$K12 = gsub("Hungary","NEAsia2/Eur3",westernMeta$K12)
+
+##
+westernMeta$K13 = gsub("China","EAsia",westernMeta$K13)
+westernMeta$K13 = gsub("Laos","MSEAsia",westernMeta$K13)
+westernMeta$K13 = gsub("JapanA5","UPL",westernMeta$K13)
+westernMeta$K13 = gsub("Liberia","IDN_S2/WAfr1",westernMeta$K13)
+westernMeta$K13 = gsub("IndonesiaA13","IDN_N",westernMeta$K13)
+westernMeta$K13 = gsub("Indonesia","IDN_S",westernMeta$K13)
+westernMeta$K13 = gsub("Italy","Eur1",westernMeta$K13)
+westernMeta$K13 = gsub("Brazil","SAm/WAfr2",westernMeta$K13)
+westernMeta$K13 = gsub("PhilippinesA7","PHL_S",westernMeta$K13)
+westernMeta$K13 = gsub("Philippines","PHL_N",westernMeta$K13)
+westernMeta$K13 = gsub("Japan","NEAsia1/Eur2",westernMeta$K13)
+westernMeta$K13 = gsub("Taiwan","TWN_A",westernMeta$K13)
+westernMeta$K13 = gsub("Hungary","NEAsia2/Eur3",westernMeta$K13)
+
+
+##
+westernMeta$K14 = gsub("Brazil","SAm/WAfr2",westernMeta$K14)
+westernMeta$K14 = gsub("ChinaA11","W_EAsia",westernMeta$K14)
+westernMeta$K14 = gsub("China","E_EAsia",westernMeta$K14)
+westernMeta$K14 = gsub("Hungary","NEAsia2/Eur3",westernMeta$K14)
+westernMeta$K14 = gsub("Liberia","IDN_S2/WAfr1",westernMeta$K14)
+westernMeta$K14 = gsub("IndonesiaA14","IDN_N",westernMeta$K14)
+westernMeta$K14 = gsub("Indonesia","IDN_S",westernMeta$K14)
+westernMeta$K14 = gsub("JapanA5","UPL",westernMeta$K14)
+westernMeta$K14 = gsub("Japan","NEAsia1/Eur2",westernMeta$K14)
+westernMeta$K14 = gsub("Laos","MSEAsia",westernMeta$K14)
+westernMeta$K14 = gsub("PhilippinesA7","PHL_S",westernMeta$K14)
+westernMeta$K14 = gsub("Philippines","PHL_N",westernMeta$K14)
+westernMeta$K14 = gsub("Taiwan","TWN_A",westernMeta$K14)
+westernMeta$K14 = gsub("Italy","Eur1",westernMeta$K14)
+
+
+##
+westernMeta$K15 = gsub("Brazil","SAm/WAfr2",westernMeta$K15)
+westernMeta$K15 = gsub("ChinaA11","W_EAsia",westernMeta$K15)
+westernMeta$K15 = gsub("ChinaA8","E_EAsia",westernMeta$K15)
+westernMeta$K15 = gsub("China","NEAsia2/Eur3",westernMeta$K15)
+westernMeta$K15 = gsub("Liberia","IDN_S2/WAfr1",westernMeta$K15)
+westernMeta$K15 = gsub("IndonesiaA14","IDN_N",westernMeta$K15)
+westernMeta$K15 = gsub("Indonesia","IDN_S",westernMeta$K15)
+westernMeta$K15 = gsub("JapanA5","UPL",westernMeta$K15)
+westernMeta$K15 = gsub("Japan","NEAsia1/Eur2",westernMeta$K15)
+westernMeta$K15 = gsub("Laos","MSEAsia",westernMeta$K15)
+westernMeta$K15 = gsub("PhilippinesA7","PHL_S",westernMeta$K15)
+westernMeta$K15 = gsub("Philippines","PHL_N",westernMeta$K15)
+westernMeta$K15 = gsub("TaiwanA15","TWN_B",westernMeta$K15)
+westernMeta$K15 = gsub("Taiwan","TWN_A",westernMeta$K15)
+westernMeta$K15 = gsub("Italy","Eur1",westernMeta$K15)
+
+##
+westernMeta$K16 = gsub("Brazil","SAm/WAfr2",westernMeta$K16)
+westernMeta$K16 = gsub("ChinaA11","W_EAsia",westernMeta$K16)
+westernMeta$K16 = gsub("ChinaA8","E_EAsia",westernMeta$K16)
+westernMeta$K16 = gsub("China","NEAsia2/Eur3",westernMeta$K16)
+westernMeta$K16 = gsub("Liberia","IDN_S2/WAfr1",westernMeta$K16)
+westernMeta$K16 = gsub("IndonesiaA15","IDN_N",westernMeta$K16)
+westernMeta$K16 = gsub("Indonesia","IDN_S",westernMeta$K16)
+westernMeta$K16 = gsub("JapanA5","UPL",westernMeta$K16)
+westernMeta$K16 = gsub("Japan","NEAsia1/Eur2",westernMeta$K16)
+westernMeta$K16 = gsub("Laos","MSEAsia",westernMeta$K16)
+westernMeta$K16 = gsub("PhilippinesA7","PHL_S",westernMeta$K16)
+westernMeta$K16 = gsub("Philippines","PHL_N",westernMeta$K16)
+westernMeta$K16 = gsub("TaiwanA16","TWN_B",westernMeta$K16)
+westernMeta$K16 = gsub("Taiwan","TWN_A",westernMeta$K16)
+westernMeta$K16 = gsub("Italy","Eur1",westernMeta$K16)
+westernMeta$K16 = gsub("Bhutan","NE_SAsia",westernMeta$K16)
+table(westernMeta$K16)
+
+
+
+
+
+
+```
+
+
+### MDS for plots
+
+```{r}
+
+
+
+mdist = read.table("./Asian_Western_SNP_biallel_HT_VQSR90_het_mac_geno_maf_10kb_50.mdist")
+
+mdist_id = read.table("./Asian_Western_SNP_biallel_HT_VQSR90_het_mac_geno_maf_10kb_50.mdist.id")
+
+rownames(mdist) = mdist_id$V1
+colnames(mdist) = mdist_id$V1
+
+mds_full = cmdscale(mdist,k = 2,eig = TRUE)
+
+d1_prop = round(mds_full$eig[1]/sum(mds_full$eig) * 100,2)
+d2_prop = round(mds_full$eig[2]/sum(mds_full$eig) * 100,2)
+
+
+mds = as.data.frame(mds_full$points)
+mds = rownames_to_column(mds,var = 'ID')
+
+colnames(mds) = c("ID","Dimension1","Dimension2")
+
+westernMeta = westernMeta %>% 
+  dplyr::left_join(mds)
+
+
+
+```
+
+### Fig 1: Sample map
+
+
+```{r}
+
+library(rnaturalearth)
+library(sf)
+
+land <- ne_download(scale = "medium", type = "land", category = "physical", returnclass = "sf")
+
+landV2 = land %>%  mutate(lat = st_coordinates(st_centroid(geometry))[, 2]) %>%
+  filter(lat >= -57) %>%
+  select(-lat)
+
+samplesWesternMeta = westernMeta %>% 
+  dplyr::mutate(source = case_when(REGION %in% c("ISEAsia",
+                                                 "MSEAsia",
+                                                 "EastAsia",
+                                                 "SAsia",
+                                                 "Micronesia") ~ "Alam et al. 2025",
+                                   TRUE ~ COUNTRY)) %>%
+  dplyr::mutate(source = case_when(!source %in% c("Alam et al. 2025") ~ "Wang et al. 2018",
+                                   TRUE ~ source)) %>%
+  dplyr::mutate(source = case_when(grepl("^0",ID) ~ "This study",
+                                   TRUE ~ source)) %>%
+  dplyr::mutate(source = case_when(ID == "Carolina_Gold" ~ "Read et al. 2020",
+                                   TRUE ~ source))
+set.seed(123)
+samplesWesternMeta <- samplesWesternMeta %>%
+  dplyr::mutate(
+    LON_jitter = LON + runif(n(), -1.5, 1.5),
+    LAT_jitter = LAT + runif(n(), -1.5, 1.5)
+  )
+ 
+
+sample_map = ggplot(data = landV2) +
+  geom_sf(fill = "snow", color = "black",linewidth = 0.4) + # Outlines only the oceans/continents
+  geom_point(data = samplesWesternMeta[samplesWesternMeta$source == "Alam et al. 2025",],
+               mapping = aes(x = LON_jitter, y = LAT_jitter),
+                            color = 'black',
+                            size = 3,shape = 21,fill = "tan2"
+               ) +
+  geom_point(data = samplesWesternMeta[samplesWesternMeta$source == "Wang et al. 2018",],
+               mapping = aes(x = LON_jitter, y = LAT_jitter),
+                            fill = 'steelblue1',
+                            size = 3,shape = 22
+               ) +
+  geom_jitter(data = samplesWesternMeta[samplesWesternMeta$source == "This study",],
+               mapping = aes(x = LON_jitter, y = LAT_jitter),
+                            fill = 'steelblue1',
+                            size = 3,shape = 22,width = 1,height = 1
+               ) +
+  geom_point(data = samplesWesternMeta[samplesWesternMeta$source == "Read et al. 2020",],
+               mapping = aes(x = LON_jitter, y = LAT_jitter),
+                            fill = 'steelblue1',
+                            size = 3,shape = 22
+               ) +
+  theme_minimal() +
+  theme_void()
+
+ggsave(
+  plot = sample_map,
+  filename = "sample_map.svg",
+  height = 6,
+  width = 12
+)
+
+sample_map
+```
+
+### Fig 2: Population structure
+
+Making maps for K=4,7,16
+```{r}
+# can use World for a map with country borders
+# I think land (without country borders) looks a bit cleaner
+
+library(tidyverse)
+library(sf)
+library(tmap)
+
+data("World")
+
+
+```
+
+#### K=4
+
+For K=4 for main figure
+
+```{r}
+
+k4_col = c("lightblue","darkorange3","tan1","purple1")
+names(k4_col) = c("Temperate","MSEAsia","IDN","PHL")
+
+tej = samplesWesternMeta %>% dplyr::filter(K4 == "Temperate")
+phl = samplesWesternMeta %>% dplyr::filter(K4 == "PHL")
+
+tej_ymax = quantile(tej$LAT,0.875)
+tej_ymin = quantile(tej$LAT,0.125)
+
+
+phl_ymax = quantile(phl$LAT,0.875)
+phl_ymin = quantile(phl$LAT,0.125)
+xmax = max(phl$LON,tej$LON) + 5
+xmin = min(phl$LON,tej$LON) -5
+
+k4_map = ggplot(landV2) +
+    geom_sf(fill = "snow",color = "black") + 
+    annotate("rect",xmin = xmin, xmax = xmax, 
+             ymin = tej_ymin , ymax = tej_ymax,
+            fill = "lightblue",
+            alpha = 0.3) + 
+    annotate("rect",xmin = xmin, xmax = xmax, 
+             ymin = phl_ymin , ymax = phl_ymax,
+            fill = "purple1",
+            alpha = 0.1) + 
+    geom_point(data = samplesWesternMeta[is.na(samplesWesternMeta['K4']),],
+               mapping = aes(x = LON_jitter, y = LAT_jitter),
+                            color = 'grey',
+                            size = 3,shape = 21, fill = "grey"
+               ) +
+    geom_point(data = samplesWesternMeta[!is.na(samplesWesternMeta['K4']),],
+               mapping = aes(x = LON_jitter, y = LAT_jitter,fill = K4),
+                            color = 'black',
+                            size = 3,shape = 21
+               ) +
+    theme(panel.background = element_blank(),
+          panel.grid = element_blank(),
+          panel.border = element_blank(),
+          axis.title = element_blank(),
+          axis.ticks = element_blank(),
+          axis.text = element_blank(),
+          legend.position = "none") +
+       scale_fill_manual(values = k4_col)
+
+k4_map
+
+
+```
+
+```{r}
+k4_mds = ggplot() +
+    geom_point(data = samplesWesternMeta[is.na(samplesWesternMeta['K4']),],
+      mapping = aes(x = Dimension2, y = -Dimension1),
+                            color = "grey",
+                            size = 3,shape = 21, fill = "grey"
+               ) +
+    geom_point(data = 
+                 samplesWesternMeta[!is.na(samplesWesternMeta['K4']),],mapping = aes(x = Dimension2, y = -Dimension1,fill = K4
+                             ),
+                            size = 3,shape = 21, color = "black"
+               ) +
+    # xlab(paste0("Dimension 2 (",d2_prop,"%)")) +
+    # ylab(paste0("Dimension 1 (",d1_prop,"%)")) +
+    xlab(NULL) + 
+    ylab(NULL) +
+    theme(panel.background = element_blank(),
+          panel.grid = element_blank(),
+          panel.border = element_rect(fill=NA),
+          legend.position = 'none',
+          axis.text = element_blank(),
+          axis.ticks = element_blank()
+  ) +
+    scale_fill_manual(values = k4_col )
+k4_mds
+```
+
+
+#### K=7
+
+```{r}
+
+k7_col = c("lightblue","darkorange3","tan1","purple1","deeppink3","bisque2","darkred")
+names(k7_col) = c("Temperate","MSEAsia","IDN","PHL","UPL","WAfr","Eur1")
+
+k7_map = ggplot(landV2) +
+    geom_sf(fill = "snow",color = "black") + 
+    annotate("rect",xmin = xmin, xmax = xmax, 
+             ymin = tej_ymin , ymax = tej_ymax,
+            fill = "lightblue",
+            alpha = 0.3) + 
+    annotate("rect",xmin = xmin, xmax = xmax, 
+             ymin = phl_ymin , ymax = phl_ymax,
+            fill = "purple1",
+            alpha = 0.1) + 
+    geom_point(data = samplesWesternMeta[is.na(samplesWesternMeta['K7']),],
+               mapping = aes(x = LON_jitter, y = LAT_jitter),
+                            color = 'grey',
+                            size = 3,shape = 21, fill = "grey"
+               ) +
+    geom_point(data = samplesWesternMeta[!is.na(samplesWesternMeta['K7']),],
+               mapping = aes(x = LON_jitter, y = LAT_jitter,fill = K7),
+                            color = 'black',
+                            size = 3,shape = 21
+               ) +
+    theme(panel.background = element_blank(),
+          panel.grid = element_blank(),
+          panel.border = element_blank(),
+          axis.title = element_blank(),
+          axis.ticks = element_blank(),
+          axis.text = element_blank(),
+          legend.position = "none") +
+       scale_fill_manual(values = k7_col)
+
+k7_map
+
+```
+
+```{r}
+k7_mds = ggplot() +
+    geom_point(data = samplesWesternMeta[is.na(samplesWesternMeta['K7']),],
+      mapping = aes(x = Dimension2, y = -Dimension1),
+                            color = "grey",
+                            size = 3,shape = 21, fill = "grey"
+               ) +
+    geom_point(data = 
+                 samplesWesternMeta[!is.na(samplesWesternMeta['K7']),],mapping = aes(x = Dimension2, y = -Dimension1,fill = K7
+                             ),
+                            size = 3,shape = 21, color = "black"
+               ) +
+    # xlab(paste0("Dimension 2 (",d2_prop,"%)")) +
+    # ylab(paste0("Dimension 1 (",d1_prop,"%)")) +
+    xlab(NULL) + 
+    ylab(NULL) +
+    theme(panel.background = element_blank(),
+          panel.grid = element_blank(),
+          panel.border = element_rect(fill=NA),
+          legend.position = 'none',
+          axis.text = element_blank(),
+          axis.ticks = element_blank()
+  ) +
+    scale_fill_manual(values = k7_col )
+
+k7_mds
+```
+
+
+#### K=16
+
+```{r}
+
+samplesWesternMeta = samplesWesternMeta %>% dplyr::mutate(colorK16 = case_when(K16 == "IDN_S2/WAfr1" ~ "violet" ,
+                                                      K16 == "NE_SAsia" ~ "tomato",
+                                                      K16 == "E_EAsia" ~ "cyan" ,
+                                                      K16 == "Eur1" ~ "darkred",
+                                                      K16 == "NEAsia2/Eur3" ~ "steelblue4",
+                                                      K16 == "IDN_N" ~ "darkcyan",
+                                                      K16 == "IDN_S" ~ "tan1",
+                                                      K16 == "MSEAsia" ~ "darkorange3",
+                                                      K16 == "NEAsia1/Eur2" ~ "lightblue",
+                                                      K16 == "PHL_N" ~ "maroon1",
+                                                      K16 == "PHL_S" ~ "purple1",
+                                                      K16 == "SAm/WAfr2" ~ "bisque2",
+                                                      K16 == "TWN_A" ~ "yellow4",
+                                                      K16 == "TWN_B" ~ "yellow2",
+                                                      K16 == "UPL" ~ "deeppink3",
+                                                      K16 == "W_EAsia" ~ "blue"
+                                                      ))
+
+
+k16_col = samplesWesternMeta[!is.na(samplesWesternMeta['K16']),]$colorK16
+names(k16_col) = samplesWesternMeta[!is.na(samplesWesternMeta['K16']),]$K16
+k16_col = k16_col[!duplicated(k16_col)]
+
+saveRDS(k16_col,"colorsK16.rds")
+
+
+k16_map = ggplot(landV2) +
+    geom_sf(fill = "snow",color = "black") + 
+    annotate("rect",xmin = xmin, xmax = xmax, 
+             ymin = tej_ymin , ymax = tej_ymax,
+            fill = "lightblue",
+            alpha = 0.3) + 
+    annotate("rect",xmin = xmin, xmax = xmax, 
+             ymin = phl_ymin , ymax = phl_ymax,
+            fill = "purple1",
+            alpha = 0.1) + 
+    geom_point(data = samplesWesternMeta[is.na(samplesWesternMeta['K16']),],
+               mapping = aes(x = LON_jitter, y = LAT_jitter),
+                            color = 'grey',
+                            size = 3,shape = 21, fill = "grey"
+               ) +
+    geom_point(data = samplesWesternMeta[!is.na(samplesWesternMeta['K16']),],
+               mapping = aes(x = LON_jitter, y = LAT_jitter,fill = K16),
+                            color = 'black',
+                            size = 3,shape = 21
+               ) +
+    theme(panel.background = element_blank(),
+          panel.grid = element_blank(),
+          panel.border = element_blank(),
+          axis.title = element_blank(),
+          axis.ticks = element_blank(),
+          axis.text = element_blank(),
+          legend.position = "none") +
+       scale_fill_manual(values = k16_col)
+
+k16_map
+```
+
+```{r}
+k16_mds = ggplot() +
+    geom_point(data = samplesWesternMeta[is.na(samplesWesternMeta['K16']),],
+      mapping = aes(x = Dimension2, y = -Dimension1),
+                            color = "grey",
+                            size = 3,shape = 21, fill = "grey"
+               ) +
+    geom_point(data = 
+                 samplesWesternMeta[!is.na(samplesWesternMeta['K16']),],mapping = aes(x = Dimension2, y = -Dimension1,fill = K16
+                             ),
+                            size = 3,shape = 21, color = "black"
+               ) +
+   # xlab(paste0("Dimension 2 (",d2_prop,"%)")) +
+   # ylab(paste0("Dimension 1 (",d1_prop,"%)")) +
+    xlab(NULL) + 
+    ylab(NULL) +
+    theme(panel.background = element_blank(),
+          panel.grid = element_blank(),
+          panel.border = element_rect(fill=NA),
+          legend.position = 'none',
+          axis.text = element_blank(),
+          axis.ticks = element_blank()
+  ) +
+    scale_fill_manual(values = k16_col )
+
+k16_mds
+```
+
+
+##### Save SVGs
+
+```{r}
+ggsave(
+  plot = k4_map,
+  filename = "K4_map.svg",
+  height = 4,
+  width = 10
+)
+
+ggsave(
+  plot = k7_map,
+  filename = "K7_map.svg",
+  height = 4,
+  width = 10
+)
+
+ggsave(
+  plot = k16_map,
+  filename = "K16_map.svg",
+  height = 4,
+  width = 10
+)
+```
+
+
+```{r}
+ggsave(
+  plot = k4_mds,
+  filename = "K4_mds.svg",
+  height = 4,
+  width = 4
+)
+
+ggsave(
+  plot = k7_mds,
+  filename = "K7_mds.svg",
+  height = 4,
+  width = 4
+)
+
+ggsave(
+  plot = k16_mds,
+  filename = "K16_mds.svg",
+  height = 4,
+  width = 4
+)
+```
+
+#### Tiered adjacency network
+
+Creating a long format data.frame with accession to cluster mappings
+
+
+```{r}
+metaGroups = samplesWesternMeta %>% 
+  dplyr::select(ID,paste0("K",c(4,7,16))) %>% 
+  tidyr::pivot_longer(paste0("K",c(4,7,16))) %>%
+  dplyr::filter(!is.na(value)) %>%
+  dplyr::mutate(CLST = paste0(name,"-",value)) %>%
+  dplyr::select(ID,CLST) 
+```
+
+```{r}
+# creating a list of matrices where each
+# matrix is composed of clusters from previous and next k
+
+gL_list = list()
+matrix_list = list()
+
+k_interest = c(4,7,16)
+
+for (i in 1:length(k_interest)){
+
+  k = k_interest[i]
+  k2 = k_interest[i+1]
+  df = metaGroups %>% 
+    dplyr::filter(grepl(paste0("K",k,"-"),CLST) | 
+                    grepl(paste0("K",k2,"-"),CLST))
+  groupList = list()
+  for (j in unique(df$CLST)){
+    groupList[[j]] = df[df$CLST == j,]$ID
+  }
+  gL_list[[i]] =  groupList
+  matrix_list[[i]] = crossprod(table(utils::stack(groupList)))
+}
+```
+
+
+```{r}
+# merging all the overlapping matrices into a single matrix
+long <- do.call("rbind", lapply(matrix_list, as.data.frame.table)) 
+m <- as.matrix(as.data.frame.matrix(xtabs(Freq ~., long)))
+
+
+# creating the graph from the matrix
+g = igraph::graph_from_adjacency_matrix(m,
+                                          mode = "undirected",
+                                          diag = FALSE)
+
+```
+
+
+```{r}
+# creating a layer vector for arranging the network vertices (the clusters) such that clusters from each k are in a separate column
+layer <- rep(0, length(igraph::V(g)$name))
+for (i in 1:length(k_interest)){
+  k = k_interest[i]
+  layer[grepl(paste0("K",k),igraph::V(g)$name)]= i
+}
+
+```
+
+
+```{r}
+# creating a layout with horizontal and vertical positions for each cluster
+
+LO = matrix(0, nrow=vcount(g), ncol=2)
+
+# the horizontal positions are the cluster indices
+LO[,1] = layer 
+
+```
+
+```{r}
+for(i in 1:length(k_interest)) {
+    L_ind = which(layer ==i)
+    L  = V(g)$name[which(layer ==i)]
+    L2 = gsub("K.*-","",L)
+
+    EU = L2[grepl("^Eur1",L2)  ]
+    EN = L2[grepl("^Tem",L2) | grepl("^NEA",L2)]
+    EA = L2[grepl("_EAsia",L2)  ]
+    UP = L2[grepl("UPL",L2)]
+    TW = L2[grepl("^TW",L2)]
+    MS = L2[grepl("^MS",L2) | grepl("^NE_S",L2) ]
+    IS = L2[grepl("^PH",L2) | grepl("^ID",L2)  ]
+    IS = IS[!grepl("Afr",IS)]
+    AF = L2[grepl("Afr",L2)]
+
+
+    fc = c(sort(unique(EU)),
+           rev(unique(EN)),
+           sort(unique(EA)),
+           UP,
+           rev(unique(TW)),
+           sort(unique(MS)),
+           sort(unique(IS)),
+      rev(unique(AF)))
+    L2_ordered = factor(L2,levels = fc)
+    
+    LO[L_ind,2] = seq(1,200,length.out=length(L2))[as.numeric(L2_ordered)]
+}
+
+
+```
+
+```{r}
+# retrieving cluster labels
+vlabels = gsub("K.*-","", c(V(g)$name))
+
+# calculating node/vertice sizes
+node.size = sapply(V(g)$name,function(x) nrow(metaGroups[metaGroups$CLST == x,]))
+
+# final vertice labels contain cluster code and size
+vlabels = paste(vlabels,node.size,sep="\n")
+
+
+# calculating edge weights based on shared membership among clusters
+# this is implicitly between clusters at adjacent values of k because of how the matrix was generated
+
+g2 = simplify(g)
+
+
+E(g2)$weight = apply(ends(g2, E(g2)), 1, function(edge) m[edge[1], edge[2]])
+
+# 3. Cleanly map weights directly to labels without index matching
+edge_labels = E(g2)$weight
+
+svg("Kd_splits.svg")
+plot(g2, layout=LO,
+     vertex.label = vlabels,
+     vertex.shape = "rectangle",       
+     vertex.size = 36,            
+     vertex.size2 = 11,           
+     vertex.color = "lightblue",   
+     vertex.frame.color = "white",
+     vertex.label.cex = 0.55,
+     edge.width = E(g2)$weight/10,
+     edge.color="grey",
+     edge.label = edge_labels,
+     edge.label.cex = 0.55,
+     edge.label.color = "black")
+dev.off()
+
+
+```
+
+
+
+
+#### All kd results for supplement
+
+```{r}
+
+
+euro_colors = c("blue",
+                "cyan",
+                "orange",
+                "turquoise4",
+                "pink1",
+                "lightblue1",
+                "purple1",
+                "purple4",
+                "steelblue1",
+                "steelblue4",
+                "tan3",
+                "yellow3",
+                "darkred",
+                "yellow",
+                "green3",
+                "maroon2",
+                "violet")
+
+Euro_KPlots = list()
+Euro_KClusters = list()
+
+for (i in 2:16){
+  k = paste0("K",i)
+  
+  (Euro_KPlots[[k]] = ggplot(World) +
+    geom_sf(fill = "white",color = "grey50") +
+
+    geom_jitter(data = samplesWesternMeta[is.na(samplesWesternMeta[k]),],
+               mapping = aes(x = LON, y = LAT),
+                            fill = 'grey',
+                            size = 1.5,alpha = 0.4,width = 0.5,height = 0.5,
+               shape = 21
+               ) +
+    geom_jitter(data = samplesWesternMeta[!is.na(samplesWesternMeta[k]),],
+               mapping = aes(x = LON, y = LAT,fill = !!sym(k)
+                            ),
+                            size = 1.5,width = 0.5,height = 0.5, shape = 21
+               ) +
+#    guides(color = guide_legend(byrow = TRUE)) +
+    theme(panel.background = element_blank(),
+          panel.grid = element_blank(),
+          panel.border = element_blank(),
+          axis.title = element_blank(),
+          axis.ticks = element_blank(),
+          axis.text = element_blank(),
+          legend.title = element_text(size = 7),
+          legend.text = element_text(size = 5),
+          legend.key.spacing.y = unit(-10,"pt")) +
+       scale_fill_manual(values = euro_colors[1:nrow(unique(samplesWesternMeta[!is.na(samplesWesternMeta[k]),][k]))]) )
+    
+    
+    
+  (Euro_KClusters[[k]] = ggplot() +
+    geom_point(data = samplesWesternMeta[is.na(westernMeta[k]),],
+      mapping = aes(x = Dimension1, y = Dimension2),
+                            fill = "grey",
+                            size = 1.5,alpha = 0.4, shape = 21
+               ) +
+    geom_point(data = samplesWesternMeta[!is.na(samplesWesternMeta[k]),],mapping = aes(x = Dimension1, y = Dimension2,fill = !!sym(k)
+                             ),
+                            size = 1.5,shape = 21
+               ) +
+      xlab(NULL) +
+      ylab(NULL) +
+  #  xlab(paste0("Dimension 1 (",d1_prop,"%)")) +
+   # ylab(paste0("Dimension 2 (",d2_prop,"%)")) +
+    theme(panel.background = element_blank(),
+          panel.grid = element_blank(),
+          panel.border = element_rect(fill=NA),
+          axis.text = element_blank(),
+          axis.ticks = element_blank(),
+          legend.position = 'none'
+  ) +
+    scale_fill_manual(values = euro_colors[1:nrow(unique(westernMeta[!is.na(westernMeta[k]),][k]))]) )
+  
+}
+
+
+Euro_KPlots[[12]]
+```
+
+```{r}
+k = paste0("K",2:16)
+
+for (i in k){
+ggsave(
+  
+  plot = Euro_KPlots[[i]],
+  filename = paste0(i,"_map_s2.svg"),
+  height = 2,
+  width = 5
+)
+
+ggsave(
+  plot = Euro_KClusters[[i]],
+  filename = paste0(i,"_mds_s2.svg"),
+  height = 2,
+  width = 2
+)
+
+}
+```
+
+
+
+### Empty map
+
+```{r}
+
+library(rnaturalearth)
+
+land <- ne_download(scale = "medium", type = "land", category = "physical", returnclass = "sf")
+
+
+
+empty_map = ggplot(data = land) +
+  geom_sf(fill = "snow", color = "grey30",linewidth = 0.7) + # Outlines only the oceans/continents
+  theme_minimal() +
+  theme_void()
+
+
+ggsave(
+  plot = empty_map,
+  filename = "empty_map.svg",
+  height = 12,
+  width = 12
+)
+empty_map
+
+```
+
+
+### Subregional clustering
+
+Looking at regional differentiation in MDS plots
+
+#### Temperate
+
+```{r}
+k16_col = readRDS("../DISCRETIZATION/colorsK16.rds")
+
+temperate_clust = samplesWesternMeta %>% 
+  dplyr::filter(grepl("Eur",K16) | grepl("E_EAsia",K16) | 
+                  grepl("NEAsia",K16) | grepl("SAm/WAfr2",K16) | grepl("Bomba",K16))
+
+temperate_dist = mdist[temperate_clust$ID,temperate_clust$ID]
+
+temperate_mds_full = cmdscale(temperate_dist,eig = TRUE)
+  
+temperate_var <- temperate_mds_full$eig / sum(abs(temperate_mds_full$eig))
+
+temperate_mds =  as.data.frame(temperate_mds_full$points) %>% rownames_to_column()
+colnames(temperate_mds) = c("ID","Dim1","Dim2")
+
+temperate_clust = temperate_clust %>% dplyr::left_join(temperate_mds) %>%
+  dplyr::mutate(Cat = case_when(REGION %in% 
+                                  c("EastAsia","Europe") ~ REGION, 
+                                TRUE ~ 'Rest'))
+
+temperate_clust
+
+
+tc_k16_shape = c(21,22,24)
+names(tc_k16_shape) = c("EastAsia","Europe","Rest")
+
+
+temperate_mds = ggplot() +
+  geom_point(data = temperate_clust,aes(x = Dim1, y = Dim2, fill = K16,
+                                           shape = Cat),size = 3,
+             color = 'black') +
+  #xlab(paste0("Dimension 1 (",round(temperate_var[1] * 100,digits = 2),"%)")) +
+  #ylab(paste0("Dimension 2 (",round(temperate_var[2] * 100,digits = 2),"%)")) +
+  scale_fill_manual(values = k16_col) +
+  scale_shape_manual(values = tc_k16_shape) +
+  theme(panel.background = element_blank(),
+          panel.grid = element_blank(),
+          panel.border = element_rect(fill=NA),
+          legend.position = 'none',
+        axis.ticks = element_blank(),
+        axis.text = element_blank()) +
+  xlab(NULL) +
+  ylab(NULL)
+
+
+ggsave(
+  plot = temperate_mds,
+  filename = "temperate_mds.svg",
+  height = 4,
+  width = 4
+)
+
+temperate_mds
+```
+
+#### ISEA
+
+```{r}
+
+island_clust = samplesWesternMeta %>% 
+  dplyr::filter(grepl("Afr",K16) | 
+                  grepl("IDN_S",K16) | grepl("PHL_S",K16)
+                )
+
+
+island_dist = mdist[island_clust$ID,island_clust$ID]
+
+island_mds_full = cmdscale(island_dist,eig = TRUE)
+  
+island_var <- island_mds_full$eig / sum(abs(island_mds_full$eig))
+
+island_mds =  as.data.frame(island_mds_full$points) %>% rownames_to_column()
+colnames(island_mds) = c("ID","Dim1","Dim2")
+
+island_clust = island_clust %>% dplyr::left_join(island_mds) %>%
+  dplyr::mutate(Cat = case_when(REGION %in% 
+                                  c("WestAfrica","SouthAmerica","Madagascar",
+                                    "ISEAsia") ~ REGION, 
+                                TRUE ~ 'Rest'))
+
+
+ic_k16_shape = c(21,24,23,22,25)
+names(ic_k16_shape) = c("WestAfrica","SouthAmerica","Rest",
+                        "Madagascar","ISEAsia")
+
+
+isea_mds = ggplot(island_clust,aes(x = Dim1, y = Dim2, color = K16)) +
+  geom_point(data = island_clust, aes(x = Dim1, y = Dim2, fill = K16,
+                                      shape = Cat), size = 3,color = "black") +
+  #xlab(paste0("Dimension 1 (",round(island_var[1] * 100,digits = 2),"%)")) +
+  #ylab(paste0("Dimension 2 (",round(island_var[2] * 100,digits = 2),"%)")) +
+  scale_fill_manual(values = k16_col ) +
+  scale_shape_manual(values = ic_k16_shape) + 
+  theme(panel.background = element_blank(),
+          panel.grid = element_blank(),
+          panel.border = element_rect(fill=NA),
+        legend.position = "none",
+        axis.ticks = element_blank(),
+        axis.text = element_blank()
+        ) +
+  xlab(NULL) + 
+  ylab(NULL)
+
+
+ggsave(
+  plot = isea_mds,
+  filename = "isea_mds.svg",
+  height = 4,
+  width = 4
+)
+
+isea_mds
+
+```
+
+### Hierarchical clustering
+
+```{r}
+temp = K16_meta_admix_full %>% dplyr::select(ID,LAT,LON,COUNTRY,K16,K16_split) %>%
+  dplyr::mutate(ID_raw = ID )
+
+temp = temp %>% dplyr::mutate(ID = case_when(ID %in% focal ~ paste0("_",ID),
+                                           TRUE ~ ID))
+
+
+temp$ID = gsub("_001","Balilla28",temp$ID)
+temp$ID = gsub("_002","Bertone",temp$ID)
+temp$ID = gsub("_003","Lencino",temp$ID)
+temp$ID = gsub("_004","Maratelli",temp$ID)
+temp$ID = gsub("_006","VialoneNano",temp$ID)
+temp$ID = gsub("_007","Vialone",temp$ID)
+temp$ID = gsub("_009","Arborio",temp$ID)
+temp$ID = gsub("_010","Roma",temp$ID)
+temp$ID = gsub("_011","Baldo",temp$ID)
+temp$ID = gsub("_012","Ribe",temp$ID)
+temp$ID = gsub("_013","Bomba",temp$ID)
+temp$ID = gsub("_014","Bahia",temp$ID)
+temp$ID = gsub("_Carolina_Gold","Carolina_Gold",temp$ID)
+
+
+
+write.table(temp,"K16_focal_metadata.csv",quote = FALSE,col.names=TRUE,row.names =FALSE,
+            sep=",")
+
+
+```
+
+# Using a distance matrix with barthii included to act as an outgroup
+
+```{r}
+westwardMatrix2 = read.table("Shuhui_JAP_BARTHII_LDpruned_filtered.mdist")
+
+westwardMatrix2ID = read.table("Shuhui_JAP_BARTHII_LDpruned_filtered.mdist.id")
+
+colnames(westwardMatrix2) = westwardMatrix2ID$V1
+rownames(westwardMatrix2) = westwardMatrix2ID$V2
+
+westwardMatrix2ID_1 = westwardMatrix2ID %>% dplyr::select(V1)
+colnames(westwardMatrix2ID_1) = "ID"
+
+
+barthii = readRDS("../ADMIXTOOLS/barthii.rds")
+
+samplesWesternMetaSplit = samplesWesternMeta %>% dplyr::mutate(K16_split = case_when(COUNTRY %in% EA & K16 %in% c("NEAsia1/Eur2","NEAsia2/Eur3") ~ str_extract(K16, "^[^/]+"),
+                               COUNTRY %in% Eu & K16 %in% c("NEAsia1/Eur2","NEAsia2/Eur3") ~ str_extract(K16, "[^/]+$") ,
+                               COUNTRY %in% WAf & K16 %in% c("SAm/WAfr2","IDN_S2/WAfr1") ~ str_extract(K16, "[^/]+$"),
+                               COUNTRY %in% ISEA & K16 %in% c("IDN_S2/WAfr1") ~ str_extract(K16, "^[^/]+"),
+                               COUNTRY %in% SAm & K16 %in% c("SAm/WAfr2") ~ str_extract(K16, "^[^/]+"),
+                               TRUE ~ K16)) %>%
+  dplyr::mutate(K16_split = case_when( grepl("/",K16_split, fixed = TRUE) ~ paste0(K16_split,"_other"),TRUE ~ K16_split))
+  
+
+samplesWesternMetaSplitBarthii = dplyr::left_join(westwardMatrix2ID_1,samplesWesternMetaSplit) %>%
+  dplyr::mutate(K16_split = case_when(ID %in% barthii ~ "Barthii",
+                                      TRUE ~ K16_split),
+                K16 = case_when(ID %in% barthii ~ "Barthii",
+                                      TRUE ~ K16),
+                )
+
+saveRDS(samplesWesternMetaSplitBarthii,"samplesWesternMetaSplitBarthii.rds")
+
+
+samplesWesternMetaSplitBarthii = readRDS("samplesWesternMetaSplitBarthii.rds")
+```
+
+
+```{r}
+
+library(dendextend)
+library(ggdendro)
+
+
+
+ic_k16_shape = c(21,24,23,22,25)
+names(ic_k16_shape) = c("WestAfrica","SouthAmerica","Rest",
+                        "Madagascar","ISEAsia")
+
+tc_k16_shape = c(21,22,24)
+names(tc_k16_shape) = c("EastAsia","Europe","Rest")
+
+plot_cluster <- function(pop,shape){
+
+  hc_meta = samplesWesternMetaSplitBarthii %>% 
+  dplyr::filter(K16 %in% c("Barthii",pop))
+  color_gradient <- function(my_color){
+  colorRampPalette(c("black", my_color, "white"))
+}
+  my_color = unique(na.omit(hc_meta$colorK16))
+  
+  shades_vector <- color_gradient(my_color)(14)
+  
+  
+  if (grepl("Afr",pop)){
+    hc_meta = hc_meta %>%
+      dplyr::mutate(Cat = case_when(REGION %in% 
+                                  c("WestAfrica","SouthAmerica","Madagascar",
+                                    "ISEAsia") ~ REGION, 
+                                TRUE ~ 'Rest'))
+    filler = shades_vector[seq(4,12,2)]
+    names(filler) = names(shape)
+    
+  } else if (grepl("Eur",pop)){
+    hc_meta = hc_meta %>%
+      dplyr::mutate(Cat = case_when(REGION %in% 
+                                  c("Europe","EastAsia") ~ REGION, 
+                                TRUE ~ 'Rest'))
+    filler = shades_vector[seq(6,12,3)]
+    names(filler) = names(shape)
+  }
+  
+  
+  
+  hc_data_matrix = westwardMatrix2[hc_meta$ID,hc_meta$ID]
+  
+  hc <- hclust(as.dist(hc_data_matrix),method = "complete")
+  dend = as.dendrogram(hc)
+  dendCollapsed <- collapse_labels(dend,barthii )
+  dend_data <- dendro_data(dendCollapsed, type = "rectangle")
+  
+  
+  leaf_labels <- dend_data$labels %>% dplyr::mutate(ID = label) %>%
+    dplyr::select(-label)
+  
+  leaf_labels <- dplyr::left_join(leaf_labels, hc_meta)
+  
+  leaf_labels$ID[1] = "Barthii"
+
+  dend_plot = ggplot() +
+  geom_segment(data = segment(dend_data), aes(x = x, y = y, xend = xend, yend = yend)) +
+  geom_point(data = leaf_labels, aes(x = x, y = y, shape = Cat,
+                                     fill = Cat),
+                                      size = 3,
+             ) +
+#  geom_text(data = leaf_labels, aes(x = x, y = y, label = ID), vjust = 1, hjust #= 1) +
+  scale_shape_manual(values = shape) + 
+  scale_fill_manual(values = filler) +
+  theme_dendro() +
+  theme(legend.position = "none") 
+  
+  return(list(hc,dend_plot,dend))
+}
+
+
+
+
+
+```
+
+#### SAm/WAfr2
+
+```{r}
+pA = plot_cluster("SAm/WAfr2",ic_k16_shape)
+
+pA[[2]]
+```
+#### IDN_S2/WAfr1
+
+```{r}
+pB = plot_cluster("IDN_S2/WAfr1",ic_k16_shape)
+
+pB[[2]]
+```
+#### NEAsia1/Eur2
+
+```{r}
+pC = plot_cluster("NEAsia1/Eur2",tc_k16_shape)
+
+pC[[2]]
+```
+
+#### NEAsia2/Eur3
+
+```{r}
+pD = plot_cluster("NEAsia2/Eur3",tc_k16_shape)
+
+pD[[2]] 
+```
+##### Save SVGs
+
+```{r}
+ggsave(
+  plot = pA[[2]],
+  filename = "SAm_WAfr2_hier.svg",
+  height = 4,
+  width = 8
+)
+
+ggsave(
+  plot = pB[[2]],
+  filename = "IDN_S2_WAfr1_hier.svg",
+  height = 4,
+  width = 8
+)
+
+ggsave(
+  plot = pC[[2]],
+  filename = "NEAsia1_Eur2_hier.svg",
+  height = 4,
+  width = 12
+)
+
+ggsave(
+  plot = pD[[2]],
+  filename = "NEAsia2_Eur3_hier.svg",
+  height = 4,
+  width = 12
+)
+
+```
+
+
+
+## ADMIXTURE
+
+For the sake of clarity, K refers to the number of assigned k-medoids during discretization, and A refers to the number of assigned admixture sources when running ADMIXTURE
+
+
+### Cross-validation errors
+
+```{r}
+
+cv = read.table("CV.txt")
+
+adm_cv = ggplot(cv,aes(x = V1,y = V2)) +
+  geom_point() + 
+  xlab(expression(italic("K")["A"])) + 
+  ylab("CV") +
+  theme_bw()
+
+ggsave(
+  plot = adm_cv,
+  filename = "admixture_cv.svg",
+  height = 3,
+  width = 5
+)
+```
+
+Linear plateau model:
+https://gradcylinder.org/post/linear-plateau/
+
+
+```{r}
+library(nlraa)
+
+fit <- minpack.lm::nlsLM(formula = V2 ~ SSlinp(V1, a, b, jp), data = cv)
+summary(fit)
+```
+
+
+
+### Full visualization
+
+```{r}
+library(BITEV2)
+
+dir("ADMIXTURE/ADM_RESULTS/")
+
+# import annotation files
+K16_base = readRDS("K16_base.rds")
+K16_split_base = readRDS("K16_split_base.rds")
+
+
+fam = read.table("ADMIXTURE/ADM_RESULTS/Original_Asian_Western_admixture.fam")
+colnames(fam)[1] = "ID"
+
+#write.table(fam,"ADMIXTURE/ADM_RESULTS/Asian_Western_admixture.fam",quote = FALSE,
+ #           row.names = FALSE,col.names = FALSE,sep = "\t")
+
+
+fam = fam %>% dplyr::left_join(K16_split_base)
+fam$ID = fam$K16_split
+fam$K16_split = NULL
+
+
+# naming focal individuals with unique population labels
+
+focal = c("Carolina_Gold",paste0("00",1:9),paste0("0",10:14))
+
+focal = focal[!focal %in% c('005','008')]
+
+fam = fam %>% dplyr::mutate(ID = case_when(V2 %in% focal ~ paste0("_",V2),
+                                           TRUE ~ ID))
+
+
+fam$ID = gsub("_001","Balilla28",fam$ID)
+fam$ID = gsub("_002","Bertone",fam$ID)
+fam$ID = gsub("_003","Lencino",fam$ID)
+fam$ID = gsub("_004","Maratelli",fam$ID)
+fam$ID = gsub("_006","VialoneNano",fam$ID)
+fam$ID = gsub("_007","Vialone",fam$ID)
+fam$ID = gsub("_009","Arborio",fam$ID)
+fam$ID = gsub("_010","Roma",fam$ID)
+fam$ID = gsub("_011","Baldo",fam$ID)
+fam$ID = gsub("_012","Ribe",fam$ID)
+fam$ID = gsub("_013","Bomba",fam$ID)
+fam$ID = gsub("_014","Bahia",fam$ID)
+fam$ID = gsub("_Carolina_Gold","Carolina_Gold",fam$ID)
+
+
+
+
+ordered_pops = c("NEAsia1","Eur2","Lencino",
+                 "Bahia","Maratelli",
+                 "Balilla28","NEAsia1/Eur2_other",
+                 "Eur1","Arborio",
+                 "Roma","Ribe","VialoneNano",
+                 "Vialone","Baldo","Bomba","E_EAsia",
+                 "NEAsia2","Eur3","Bertone",
+                 "NEAsia2/Eur3_other","W_EAsia","MSEAsia","NE_SAsia",
+                 "TWN_A","IDN_S","IDN_N","PHL_N","PHL_S",
+                 "WAfr2","SAm","Carolina_Gold",
+                 "SAm/WAfr2_other","IDN_S2","WAfr1","IDN_S2/WAfr1_other",
+                 "TWN_B","UPL" ,NA)
+
+
+
+write.table(ordered_pops,"K16_split_pop_order.txt",quote = FALSE,
+            row.names = FALSE,col.names = FALSE,sep = "\t")
+
+
+
+write.table(fam,"ADMIXTURE/ADM_RESULTS/Asian_Western_admixture.fam",quote = FALSE,
+            row.names = FALSE,col.names = FALSE,sep = "\t")
+
+
+```
+
+```{r}
+
+library(RCircos)
+
+BITEV2::membercoeff.circos(in.file= "ADMIXTURE/ADM_RESULTS/Asian_Western_admixture",
+                           out.file = "K16_split", software = "Admixture",
+                           pop.order.file = "K16_split_pop_order.txt",
+                           plot.format = 'png',plot.cex = 1,plot.res = 1200,
+                           K.to.plot = c(3,6,8),maxK = 12,
+                           plot.height = 18,plot.width = 18
+                            )
+```
+
+### Populations of interest
+
+```{r}
+
+pops_exclude = c("TWN_A","TWN_B","MSEAsia","IDN_N","W_EAsia")
+
+fam2 = fam %>% dplyr::mutate(ID = case_when(!ID %in% pops_exclude ~ ID,
+                                            TRUE ~ NA))
+
+new_ordered_pops = ordered_pops[!ordered_pops %in% pops_exclude]
+
+write.table(new_ordered_pops,"K16_split_subset_pop_order.txt",quote = FALSE,
+            row.names = FALSE,col.names = FALSE,sep = "\t")
+
+write.table(fam2,"ADMIXTURE/ADM_RESULTS/Asian_Western_admixture.fam",quote = FALSE,
+            row.names = FALSE,col.names = FALSE,sep = "\t")
+
+#params <- RCircos.Get.Plot.Parameters()
+
+#params$text.size <- 0 
+
+#RCircos.Reset.Plot.Parameters(params)
+
+
+BITEV2::membercoeff.circos(in.file= "ADMIXTURE/ADM_RESULTS/Asian_Western_admixture",
+                           out.file = "K16_split_subset", software = "Admixture",
+                           pop.order.file = "K16_split_subset_pop_order.txt",
+                           plot.format = 'png', plot.cex =0.5, plot.res = 300,
+                           K.to.plot = c(3,6,8),maxK = 12,
+                           plot.width = 30,       # Force a wider outer perimeter area
+                          plot.height = 30  
+                            )
+
+BITEV2::membercoeff.circos(in.file= "ADMIXTURE/ADM_RESULTS/Asian_Western_admixture",
+                           out.file = "K16_split_subset_nolab", software = "Admixture",
+                           pop.order.file = "K16_split_subset_pop_order.txt",
+                           plot.format = 'png',plot.cex = 0.0000001, plot.res = 1200,
+                           K.to.plot = c(3,6,8),maxK = 12,
+                           plot.width = 18,       # Force a wider outer perimeter area
+                          plot.height = 18, 
+                            )
+
+
+```
+
+
+
+

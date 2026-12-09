@@ -1,0 +1,185 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+
+## Visualizing LAI results
+
+```{r}
+library(tidyverse)
+```
+
+
+
+```{r}
+
+K16_meta_admix_full = readRDS("../DISCRETIZATION/K16_meta_admix_full.rds") %>% 
+    dplyr::select(ID,K16_split,COUNTRY)
+
+process_proportions = function(scenario,pop1,pop2){
+  file = paste0("PROPORTIONS/s",scenario,"_props.txt")
+  s = read.table(file,header=FALSE,col.names = c("HAP_ID",pop1,pop2)) %>% dplyr::group_by(HAP_ID) %>%
+  dplyr::summarise_all(sum) %>%
+  rowwise() %>%
+  dplyr::mutate(length = sum(!!sym(pop1),!!sym(pop2))) %>%
+  dplyr::mutate( !!sym(paste0(pop1,"_prop")) := (!!sym(pop1))/length , 
+  !!sym(paste0(pop2,"_prop")) := (!!sym(pop2))/length) %>%
+  dplyr::mutate(ID = gsub("_[0-1]$","",HAP_ID)) %>%
+  dplyr::left_join(K16_meta_admix_full) %>% dplyr::mutate(scenario = scenario)
+  
+  s = s %>% 
+  tidyr::pivot_longer(cols = ends_with("_prop"),names_to = "group",values_to = "proportion",
+                      names_pattern = "(.*)_prop") %>%
+  dplyr::select("HAP_ID","K16_split","COUNTRY","group","proportion")
+  
+  return(s)
+  
+}
+
+```
+
+
+
+```{r}
+s13 = process_proportions(13,"NEAsia_Eur_EA","SA_WAfr") 
+
+s13_inds = s13 %>% 
+  dplyr::mutate(ID =sub("_[^_]*$", "", HAP_ID)) %>%
+  dplyr::group_by(ID,group,K16_split,COUNTRY) %>%  
+  dplyr::summarise(proportion = mean(proportion)) %>%
+  dplyr::ungroup()
+
+Eur3_max = s13_inds %>% dplyr::filter(group == "SA_WAfr") %>%
+  dplyr::filter(K16_split %in% c("NEAsia2")) %>% 
+  dplyr::summarise(max = max(proportion)) %>% pull(max)
+
+Eur3_exclude = s13_inds %>% dplyr::filter(group == "SA_WAfr") %>%
+  dplyr::filter(proportion > Eur3_max, K16_split == "Eur3") %>%
+  pull(ID)
+
+
+Eur2_exclude = s13_inds %>% dplyr::filter(group == "SA_WAfr") %>%
+  dplyr::filter(proportion > 0.05, K16_split == "Eur2") %>%
+  pull(ID)
+ 
+
+
+write.table(Eur3_exclude,"Eur3_exclude.txt",col.names = FALSE,
+            row.names = FALSE,quote = FALSE)
+write.table(Eur2_exclude,"Eur2_exclude.txt",col.names = FALSE,
+            row.names = FALSE,quote = FALSE)
+
+p7 = read.table("p1.poplabels",header=TRUE)
+
+NEAsia_Eur_EA = readRDS("../ADMIXTOOLS/NEAsia_Eur_EA.rds")
+NEAsia_Eur_Eu = readRDS("../ADMIXTOOLS/NEAsia_Eur_Eu.rds")
+NEAsia_Eur_Eu_2 = NEAsia_Eur_Eu[!NEAsia_Eur_Eu %in% Eur2_exclude]
+
+Eur_CHN_Eu = readRDS("../ADMIXTOOLS/Eur_CHN_Eu.rds")
+Eur_CHN_Eu_2 = Eur_CHN_Eu[!Eur_CHN_Eu %in% Eur3_exclude]
+
+
+p7 = p7 %>% dplyr::mutate(population = 
+                            case_when(sample %in% NEAsia_Eur_EA ~ "NEAsia_Eur_EA_2",
+                                      sample %in% NEAsia_Eur_Eu_2 ~ "NEAsia_Eur_Eu_2",
+                                      sample %in% c("A4","HRB0335",
+                                                    "A7","A87","A88") ~ "Eur_CHN_EA_2",
+                                      sample %in% Eur_CHN_Eu_2 ~ "Eur_CHN_Eu_2",
+                                      TRUE ~ population))
+
+p7$group = p7$population
+
+table(p7$population)
+
+# this is for produce_ccr.py
+write.table(p7,"p7.poplabels",sep=" ",col.names =TRUE, row.names=FALSE, quote = FALSE)
+
+```
+
+```{r}
+fstatsPops = readRDS("../DISCRETIZATION/fstatsPops.rds")
+
+Eur2_ = fstatsPops %>% dplyr::filter(K16_f1 == "Eur2*") %>% pull(ID)
+Eur3_ = fstatsPops %>% dplyr::filter(K16_f1 == "Eur3*") %>% pull(ID)
+Eur3_X = fstatsPops %>% dplyr::filter(K16_f2 == "Eur3 X") %>% pull(ID)
+
+
+s13_relevant = s13_inds %>% 
+  dplyr::mutate(K16_split = case_when(ID %in% Eur2_ ~ "Eur2*",
+                                      ID %in% Eur3_ ~ "Eur3*",
+                                      ID %in% Eur3_X ~ "Eur3 X",
+                                      TRUE ~ K16_split)) %>%
+  dplyr::filter(K16_split %in% c("NEAsia1","NEAsia2","Eur2","Eur2*","Eur3*","Eur3 X","Eur1") | ID == "013")
+
+s13_relevant <- s13_relevant %>%
+  mutate(ID = ifelse(ID %in% NEAsia_Eur_Eu_2, paste0(ID,"*"), ID))
+
+focal = c("Carolina_Gold",paste0("00",1:9),paste0("0",10:14))
+
+focal = focal[!focal %in% c('005','008')]
+
+s13_relevant = s13_relevant %>% dplyr::mutate(ID = case_when(ID %in% focal ~ paste0("_",ID),
+                                           TRUE ~ ID))
+
+s13_relevant$ID = gsub("_001","Balilla28",  s13_relevant$ID)
+s13_relevant$ID = gsub("_002","Bertone",    s13_relevant$ID)
+s13_relevant$ID = gsub("_003","Lencino",    s13_relevant$ID)
+s13_relevant$ID = gsub("_006","VialoneNano",s13_relevant$ID)
+s13_relevant$ID = gsub("_007","Vialone",    s13_relevant$ID)
+s13_relevant$ID = gsub("_009","Arborio",    s13_relevant$ID)
+s13_relevant$ID = gsub("_010","Roma",       s13_relevant$ID)
+s13_relevant$ID = gsub("_011","Baldo",      s13_relevant$ID)
+s13_relevant$ID = gsub("_012","Ribe",       s13_relevant$ID)
+s13_relevant$ID = gsub("_013","Bomba",      s13_relevant$ID)
+s13_relevant$ID = gsub("_014","Bahia",      s13_relevant$ID)
+s13_relevant$ID = gsub("_Carolina_Gold","Carolina_Gold",s13_relevant$ID)
+
+s13_relevant$ID = gsub("004","Maratelli",  s13_relevant$ID,fixed = TRUE)
+
+
+s13_relevant$K16_split = gsub("Bomba","",s13_relevant$K16_split)
+
+```
+
+```{r}
+
+
+# 1. Order individuals within each K16_split (highest proportion at the top of each facet)
+plot_data <- s13_relevant %>%
+  group_by(K16_split, ID) %>%
+  mutate(sort_val = proportion[group == "NEAsia_Eur_EA"][1]) %>%
+  ungroup() %>%
+  arrange(K16_split, sort_val) %>%
+  mutate(ID = factor(ID, levels = unique(ID)))
+
+# 2. Vertical stacked barplot with divider lines
+lai <- ggplot(plot_data, aes(x = proportion, y = ID, fill = group)) +
+  geom_col(width = 1, color = "white", linewidth = 0.2) +
+  facet_grid(K16_split ~ ., scales = "free_y", space = "free_y") +
+  scale_x_continuous(expand = c(0, 0), breaks = c(0, 0.5, 1)) +
+  scale_fill_manual(values = c(
+    "NEAsia_Eur_EA" = "#E69F00",
+    "SA_WAfr"       = "#56B4E9"
+  )) +
+  labs(x = "Ancestry proportion", y = NULL) +
+  theme_classic() +
+  theme(
+    axis.text.y = element_text(size = 7, color = "black"),
+    axis.ticks.y = element_blank(),
+    axis.line.y = element_blank(),
+    legend.position = "top",
+    legend.title = element_blank(),
+    panel.spacing = unit(0.4, "lines"),
+    strip.background = element_rect(fill = "grey92", color = NA),
+    strip.text.y = element_text(angle = 0, face = "bold", size = 9)
+  )
+
+
+ggsave("LAI.svg",lai,
+       height = 16,
+       width = 8)
+
+```
+
+
