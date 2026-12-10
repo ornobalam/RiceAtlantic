@@ -25,7 +25,7 @@ Alam O, Sabbir G, Ferrand S, Fuller DQ, Purugganan MD. **Genomic history of the 
 
 1. Clone this repository:
    ```bash
-   git clone https://github.com
+   git clone https://github.com/ornobalam/RiceAtlantic.git
    cd RiceAtlantic
    ```
 2. Install required R packages in an R `v4.3.1` session:
