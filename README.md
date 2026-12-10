@@ -35,8 +35,7 @@ Alam O, Sabbir G, Ferrand S, Fuller DQ, Purugganan MD. **Genomic history of the 
    ```
 3. Install Python dependencies (`tskit`, `numpy`, `pandas`, `matplotlib`, `scipy`, `jupyter`) via `pip` or `conda`.
 4. Ensure external command-line tools (`RELATE v1.2.2`, `TreeMix v1.13`, `ADMIXTURE`, `Recomb-Mix`, `BEAGLE v5.0`, `vcftools v0.1.16`, `PLINK`) are available in your system `$PATH`.
-5. **Typical install time:** ~5–10 minutes on a standard desktop computer (excluding HPC alignment/ARG dependencies).
-
+5. **Typical install time:** ~5–10 minutes on a standard desktop computer
 ---
 
 
