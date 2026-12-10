@@ -75,8 +75,7 @@ def block_bootstrap(pop1,pop2,time_bins,set,ts_list):
     p1 = poplabels[poplabels['population'] == pop1].index
     p2 = poplabels[poplabels['population'] == pop2].index
     sample_sets = [p1,p2]
-    logbins = np.logspace(np.log10(10), np.log10(100_000), num=50)
-    time_bins = np.concatenate(([0],logbins, [np.inf]))
+
 
     block_counts = []
     for j in range(len(blocksDf)):
