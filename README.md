@@ -1,6 +1,7 @@
 Code used for analysis in:
 Alam O, Sabbir G, Ferrand S, Fuller DQ, Purugganan MD. **Genomic history of the globalization of japonica rice: movement into the Atlantic world.** 2026.
 
+---
 ## System Requirements
 
 * **Operating System:** Linux (tested on HPC cluster running SLURM) or macOS for downstream R/Jupyter notebooks.
