@@ -1,7 +1,7 @@
 Code used for analysis in:
 Alam O, Sabbir G, Ferrand S, Fuller DQ, Purugganan MD. **Genomic history of the globalization of japonica rice: movement into the Atlantic world.** 2026.
 
-## 1. System Requirements
+## System Requirements
 
 * **Operating System:** Linux (tested on HPC cluster running SLURM) or macOS for downstream R/Jupyter notebooks.
 * **Hardware:** Standard desktop/laptop (8–16 GB RAM) for running R Markdown and Jupyter notebooks; HPC environment with SLURM scheduler for full-genome analyses.
@@ -21,7 +21,7 @@ Alam O, Sabbir G, Ferrand S, Fuller DQ, Purugganan MD. **Genomic history of the 
 
 ---
 
-## 2. Installation Guide
+## Installation Guide
 
 1. Clone this repository:
    ```bash
@@ -34,25 +34,24 @@ Alam O, Sabbir G, Ferrand S, Fuller DQ, Purugganan MD. **Genomic history of the 
    # Install BITE, admixtools (v2), and PAMSil per their documentation
    ```
 3. Install Python dependencies (`tskit`, `numpy`, `pandas`, `matplotlib`, `scipy`, `jupyter`) via `pip` or `conda`.
-4. Ensure external command-line tools (`RELATE v1.2.2`, `TreeMix v1.13`, `ADMIXTURE`, `Recomb-Mix`, `BEAGLE v5.0`, `vcftools v1.6`, `PLINK`) are available in your system `$PATH`.
+4. Ensure external command-line tools (`RELATE v1.2.2`, `TreeMix v1.13`, `ADMIXTURE`, `Recomb-Mix`, `BEAGLE v5.0`, `vcftools v0.1.16`, `PLINK`) are available in your system `$PATH`.
 5. **Typical install time:** ~5–10 minutes on a standard desktop computer (excluding HPC alignment/ARG dependencies).
 
 ---
 
-## 3. Demo
 
-A lightweight dataset is included for plotting relative cross-coalescence decay and estimating split time for a single pair of populations. Run using demo_cross_coalescence.ipynb
-
-(Need to add)
-
-
----
-
-## 4. Instructions for Use
+## Instructions for Use
 
 ### Full Pipeline Execution
 **Cluster pipelines (`RecombMix/`, `Relate/`, `TreeMix/`):** All shell scripts are formatted for SLURM (`#SBATCH`) and assume clean output directories prior to execution. Update the file paths inside the scripts to point to your imputed/polarized VCFs, reference genome masks, and output directories before submitting jobs.
 
+---
+
+## Demo
+
+A lightweight dataset is included for plotting relative cross-coalescence decay and estimating split time for two pairs of populations. Run using `demo_cross_coalescence.ipynb` in CCR_demo
+
+---
 
 ## Overview
 
