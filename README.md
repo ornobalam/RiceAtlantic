@@ -9,7 +9,7 @@ Alam O, Sabbir G, Ferrand S, Fuller DQ, Purugganan MD. **Genomic history of the 
   * **R:** `v4.3.1`
     * **R Packages:** `cluster`, `BITE`, `admixtools` (v2), `PAMSil` (`discretize`), `tidyverse`, `ggplot2`
   * **Python:** `v3.x` with Jupyter (`tskit`, `numpy`, `pandas`, `matplotlib`, `scipy`)
-  * **Population Genomics, Phasing & Demographic Inference Tools:**
+  * **Population Genomics, phasing & demographic inference tools:**
     * `RELATE v1.2.2` (including `RelateFileFormats` and `EstimateEffectivePopulationSize.sh`)
     * `TreeMix v1.13`
     * `BEAGLE v5.0`
