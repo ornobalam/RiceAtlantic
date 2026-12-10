@@ -49,7 +49,7 @@ Alam O, Sabbir G, Ferrand S, Fuller DQ, Purugganan MD. **Genomic history of the 
 
 ## Demo
 
-A lightweight dataset is included for plotting relative cross-coalescence decay and estimating split time for two pairs of populations. Run using `demo_cross_coalescence.ipynb` in CCR_demo
+Data is included for plotting relative cross-coalescence decay and estimating split time for two pairs of populations. Run using `demo_cross_coalescence.ipynb` in CCR_demo
 
 ---
 
